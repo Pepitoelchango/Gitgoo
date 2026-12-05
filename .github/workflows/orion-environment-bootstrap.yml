@@ -34,6 +34,22 @@ jobs:
           "$RUNNER_TEMP/orion-toolchain/go/bin/go" version | tee evidence/go.txt
           grep -Fx 'go version go1.27.4 linux/amd64' evidence/go.txt
           printf '%s\n' "$RUNNER_TEMP/orion-toolchain/go/bin" >> "$GITHUB_PATH"
+      - name: Stage independently usable official Go archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/orion-toolchain-output"
+          cp "$RUNNER_TEMP/orion-kit/go1.27.4.linux-amd64.tar.gz" "$GITHUB_WORKSPACE/orion-toolchain-output/"
+          cd "$GITHUB_WORKSPACE/orion-toolchain-output"
+          printf '%s  %s\n' '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840' 'go1.27.4.linux-amd64.tar.gz' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: orion-go-toolchain
+          path: orion-toolchain-output/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
       - name: Resolve and verify a real SQLite module graph
         shell: bash
         run: |
