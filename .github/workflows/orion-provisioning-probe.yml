@@ -1,0 +1,27 @@
+name: Orion provisioning probe
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: orion-provisioning-probe
+  cancel-in-progress: false
+jobs:
+  transfer-probe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Generate synthetic evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p probe
+          printf '%s\n' 'ORION-PROVISIONING-PROBE-V1' > probe/probe.txt
+          (cd probe && sha256sum probe.txt > SHA256SUMS)
+      - name: Upload synthetic evidence only
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: orion-provisioning-probe
+          path: probe/
+          if-no-files-found: error
+          retention-days: 1
