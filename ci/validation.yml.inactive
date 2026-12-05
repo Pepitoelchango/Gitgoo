@@ -1,0 +1,67 @@
+# INACTIVE PROPOSAL. Action SHA placeholders intentionally unresolved.
+name: Gitgoo experimental validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gitgoo-experimental-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOPROXY: 'off'
+      GOFLAGS: '-mod=readonly'
+    steps:
+      - uses: actions/checkout@REVIEWED_FULL_COMMIT_SHA_REQUIRED
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@REVIEWED_FULL_COMMIT_SHA_REQUIRED
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Record environment and validate selected toolchain
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path ci-evidence | Out-Null
+          $v = go version
+          $v | Out-File ci-evidence/go.txt
+          if ($LASTEXITCODE -ne 0 -or $v -notmatch '^go version go1\.27\.4 (linux|windows)/amd64$') { exit 1 }
+          git --version | Out-File ci-evidence/git.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:GITHUB_SHA | Out-File ci-evidence/commit.txt
+          'Stdlib-only prototype; Windows Git lab skip is not a pass.' | Out-File ci-evidence/scope.txt
+      - name: Native tests
+        shell: pwsh
+        run: |
+          go test -count=1 -timeout=3m -json ./... *> ci-evidence/test.jsonl
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Race detector (Linux only)
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: |
+          go test -race -count=1 -timeout=3m ./... *> ci-evidence/race.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Static analysis and native build
+        shell: pwsh
+        run: |
+          go vet ./... *> ci-evidence/vet.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          go build ./... *> ci-evidence/build.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Preserve synthetic diagnostics
+        if: always()
+        uses: actions/upload-artifact@REVIEWED_FULL_COMMIT_SHA_REQUIRED
+        with:
+          name: gitgoo-${{ matrix.os }}-${{ github.sha }}
+          path: ci-evidence/
+          if-no-files-found: error
+          retention-days: 7

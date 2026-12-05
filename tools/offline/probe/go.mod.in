@@ -1,0 +1,5 @@
+module orionsoftware/gitautosync-sqlite-probe
+
+go 1.27.4
+
+require modernc.org/sqlite v1.64.0

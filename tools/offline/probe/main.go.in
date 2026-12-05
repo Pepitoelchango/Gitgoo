@@ -1,0 +1,89 @@
+// Candidate probe; build only with approved toolchain and verified module graph.
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	_ "modernc.org/sqlite"
+)
+
+func probe() (map[string]string, error) {
+	root, e := os.MkdirTemp("", "gitgoo-sqlite-probe-")
+	if e != nil {
+		return nil, e
+	}
+	defer os.RemoveAll(root)
+	path := filepath.Join(root, "fixture.db")
+	db, e := sql.Open("sqlite", path)
+	if e != nil {
+		return nil, e
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var version, source, mode, integrity string
+	if e = db.QueryRow("SELECT sqlite_version(), sqlite_source_id()").Scan(&version, &source); e != nil {
+		return nil, e
+	}
+	if e = db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); e != nil {
+		return nil, e
+	}
+	if mode != "delete" {
+		return nil, fmt.Errorf("unexpected journal mode")
+	}
+	if _, e = db.Exec("CREATE TABLE fixture(id INTEGER PRIMARY KEY, val TEXT NOT NULL) STRICT"); e != nil {
+		return nil, e
+	}
+	tx, e := db.Begin()
+	if e != nil {
+		return nil, e
+	}
+	if _, e = tx.Exec("INSERT INTO fixture VALUES (1,'rollback')"); e != nil {
+		tx.Rollback()
+		return nil, e
+	}
+	if e = tx.Rollback(); e != nil {
+		return nil, e
+	}
+	var count int
+	if e = db.QueryRow("SELECT count(*) FROM fixture").Scan(&count); e != nil || count != 0 {
+		return nil, fmt.Errorf("rollback mismatch")
+	}
+	if _, e = db.Exec("INSERT INTO fixture VALUES (1,'committed')"); e != nil {
+		return nil, e
+	}
+	if e = db.Close(); e != nil {
+		return nil, e
+	}
+	reopened, e := sql.Open("sqlite", path)
+	if e != nil {
+		return nil, e
+	}
+	defer reopened.Close()
+	reopened.SetMaxOpenConns(1)
+	var value string
+	if e = reopened.QueryRow("SELECT val FROM fixture WHERE id=1").Scan(&value); e != nil || value != "committed" {
+		return nil, fmt.Errorf("reopen mismatch")
+	}
+	if e = reopened.QueryRow("PRAGMA integrity_check").Scan(&integrity); e != nil || integrity != "ok" {
+		return nil, fmt.Errorf("integrity check failed")
+	}
+	return map[string]string{"go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH, "sqlite_version": version, "sqlite_source_id": source, "journal_mode": mode, "integrity": integrity, "probe": "smoke_only"}, nil
+}
+func main() {
+	if len(os.Args) != 1 {
+		os.Exit(2)
+	}
+	v, e := probe()
+	if e != nil {
+		fmt.Fprintln(os.Stderr, "synthetic SQLite probe failed")
+		os.Exit(1)
+	}
+	if json.NewEncoder(os.Stdout).Encode(v) != nil {
+		os.Exit(1)
+	}
+}
