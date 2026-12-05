@@ -24,3 +24,5 @@ Official references reviewed 2026-12-05:
 - https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew
 
 Final hardening: `Begin` issues a nonzero instance-local claim generation. `Complete` rejects stale/duplicate generations before changing the schedule. This is a coordinator invariant, not durable ownership or an authentication token. A replaced schedule must discard callbacks from its old instance.
+
+EXP05: in a Linux microbenchmark of the in-memory reservation status method, three runs measured 60.08–61.82 ns/op, zero allocations. No Git process, JSON encoding, IPC, database or filesystem I/O was included. Native Windows performance remains unmeasured. The model keeps ownership during uncertain operations and never evicts operation IDs automatically. The bounded read-only JSON contract has no transport or authentication.

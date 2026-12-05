@@ -12,7 +12,7 @@ func TestDoctor(t *testing.T) {
 		t.Fatal("doctor failed")
 	}
 	var v map[string]any
-	if json.Unmarshal(b.Bytes(), &v) != nil || v["production"] != "HOLD" || v["external_operations"] != false || v["version"] != "0.0.4-exp" {
+	if json.Unmarshal(b.Bytes(), &v) != nil || v["production"] != "HOLD" || v["external_operations"] != false || v["version"] != "0.0.5-exp" {
 		t.Fatal("incorrect diagnosis")
 	}
 }

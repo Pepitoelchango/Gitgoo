@@ -18,7 +18,7 @@ func run(args []string, out io.Writer) int {
 	var v any
 	switch args[0] {
 	case "doctor":
-		v = map[string]any{"product": "GitAutoSync Go Edition", "version": "0.0.4-exp", "production": "HOLD", "os": runtime.GOOS, "arch": runtime.GOARCH, "go": runtime.Version(), "policy": policy.Default(), "sqlite": "not linked", "git_lab_supported": runtime.GOOS == "linux" && runtime.GOARCH == "amd64", "external_operations": false}
+		v = map[string]any{"product": "GitAutoSync Go Edition", "version": "0.0.5-exp", "production": "HOLD", "os": runtime.GOOS, "arch": runtime.GOARCH, "go": runtime.Version(), "policy": policy.Default(), "sqlite": "not linked", "git_lab_supported": runtime.GOOS == "linux" && runtime.GOARCH == "amd64", "external_operations": false}
 	case "lab":
 		r, e := lab.Run()
 		if e != nil {
