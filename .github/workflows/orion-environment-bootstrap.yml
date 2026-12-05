@@ -1,0 +1,270 @@
+name: Orion environment bootstrap
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: orion-environment-bootstrap
+  cancel-in-progress: false
+env:
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+  GOPROXY: https://proxy.golang.org
+  GOSUMDB: sum.golang.org
+  GOPRIVATE: ''
+  GONOPROXY: none
+  GONOSUMDB: none
+  GOVCS: '*:off'
+  CGO_ENABLED: '0'
+jobs:
+  go-sqlite-kit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Pepitoelchango/Gitgoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download and authenticate official Go archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/orion-kit/sqlite-probe" "$RUNNER_TEMP/orion-kit/evidence" "$RUNNER_TEMP/orion-toolchain"
+          cd "$RUNNER_TEMP/orion-kit"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 -o go1.27.4.linux-amd64.tar.gz https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+          printf '%s  %s\n' '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840' 'go1.27.4.linux-amd64.tar.gz' | sha256sum -c -
+          tar -xzf go1.27.4.linux-amd64.tar.gz -C "$RUNNER_TEMP/orion-toolchain"
+          "$RUNNER_TEMP/orion-toolchain/go/bin/go" version | tee evidence/go.txt
+          grep -Fx 'go version go1.27.4 linux/amd64' evidence/go.txt
+          printf '%s\n' "$RUNNER_TEMP/orion-toolchain/go/bin" >> "$GITHUB_PATH"
+      - name: Resolve and verify a real SQLite module graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/orion-kit"
+          export GOMODCACHE="$RUNNER_TEMP/orion-online-modcache"
+          cd "$kit/sqlite-probe"
+          cat > go.mod <<'EOF'
+          module example.invalid/orion/sqliteprobe
+
+          go 1.27.4
+
+          require modernc.org/sqlite v1.64.0
+          EOF
+          cat > sqlite_test.go <<'EOF'
+          package sqliteprobe
+          import (
+            "database/sql"
+            "path/filepath"
+            "testing"
+            _ "modernc.org/sqlite"
+          )
+          func TestDriverAndDurability(t *testing.T) {
+            path := filepath.Join(t.TempDir(), "probe.sqlite")
+            db, err := sql.Open("sqlite", path)
+            if err != nil { t.Fatal(err) }
+            defer db.Close()
+            db.SetMaxOpenConns(1)
+            var version, source, mode string
+            if err = db.QueryRow("SELECT sqlite_version(), sqlite_source_id()").Scan(&version, &source); err != nil { t.Fatal(err) }
+            if version != "3.54.1" || source == "" { t.Fatalf("unexpected SQLite provenance: %s %s", version, source) }
+            if err = db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); err != nil || mode != "delete" { t.Fatalf("journal: %s %v",mode,err) }
+            t.Logf("SQLite %s; source %s; journal %s", version, source, mode)
+            if _,err = db.Exec("CREATE TABLE proof(id INTEGER PRIMARY KEY)"); err != nil { t.Fatal(err) }
+            if _,err = db.Exec("INSERT INTO proof VALUES(1)"); err != nil { t.Fatal(err) }
+            tx, err := db.Begin(); if err != nil { t.Fatal(err) }
+            if _,err = tx.Exec("INSERT INTO proof VALUES(2)"); err != nil { _=tx.Rollback(); t.Fatal(err) }
+            if err=tx.Rollback(); err!=nil { t.Fatal(err) }
+            if err=db.Close(); err!=nil { t.Fatal(err) }
+            reopened,err:=sql.Open("sqlite",path); if err!=nil { t.Fatal(err) }; defer reopened.Close()
+            var count int
+            if err=reopened.QueryRow("SELECT count(*) FROM proof").Scan(&count); err!=nil || count!=1 { t.Fatalf("reopen: %d %v",count,err) }
+            var integrity string
+            if err=reopened.QueryRow("PRAGMA integrity_check").Scan(&integrity); err!=nil || integrity!="ok" { t.Fatalf("integrity: %s %v",integrity,err) }
+          }
+          EOF
+          go mod tidy
+          go mod download all
+          go mod verify
+          go list -m all > "$kit/evidence/modules.txt"
+          grep -Fx 'modernc.org/sqlite v1.64.0' "$kit/evidence/modules.txt"
+          mkdir -p "$kit/module-proxy"
+          cp -a "$GOMODCACHE/cache/download/." "$kit/module-proxy/"
+          find "$kit/module-proxy" -type f -name '*.lock' -delete
+          # Use a new module cache; retain the official sumdb identity.
+          # Missing checksums must fail, not fall back to the network.
+          export GOMODCACHE="$RUNNER_TEMP/orion-offline-modcache"
+          export GOPROXY="file://$kit/module-proxy"
+          export GOSUMDB='sum.golang.org https://127.0.0.1:9'
+          go test -mod=readonly -count=1 -timeout=90s -v ./... | tee "$kit/evidence/linux-test.txt"
+          go mod verify | tee "$kit/evidence/offline-verify.txt"
+          GOOS=windows GOARCH=amd64 go test -mod=readonly -c -o "$RUNNER_TEMP/sqlite-probe.test.exe" .
+          printf '%s\n' 'Windows test binary compiled, not executed.' > "$kit/evidence/cross-compile.txt"
+      - name: Pack public dependencies and synthetic evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/orion-kit"
+          out="$GITHUB_WORKSPACE/orion-output"
+          mkdir -p "$out"
+          test "$(du -sb "$kit" | cut -f1)" -le 1073741824
+          tar -C "$kit" -czf "$out/orion-go-sqlite.tar.gz" .
+          test "$(stat -c %s "$out/orion-go-sqlite.tar.gz")" -le 209715200
+          cd "$out"
+          sha256sum orion-go-sqlite.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: orion-go-sqlite
+          path: |
+            orion-output/orion-go-sqlite.tar.gz
+            orion-output/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  windows-native:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Pepitoelchango/Gitgoo'
+    needs: go-sqlite-kit
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Checkout fixed public experimental snapshot
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: c1b601b9be00ccaa6d2ba7c46d4ca2aef6bcb7f3
+          path: gitgoo-public-source
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: orion-go-sqlite
+          path: received-kit
+      - name: Authenticate Windows toolchain and kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'go1.27.4.windows-amd64.zip'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 -o $zip https://go.dev/dl/go1.27.4.windows-amd64.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Toolchain download failed' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e') { throw 'Go archive digest mismatch' }
+          $tools = Join-Path $env:RUNNER_TEMP 'orion-go'
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools
+          $bin = Join-Path $tools 'go\bin'
+          $env:Path = "$bin;$env:Path"
+          if ((go version) -ne 'go version go1.27.4 windows/amd64') { throw 'Unexpected Go version' }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $manifest = (Get-Content received-kit/SHA256SUMS -Raw).Trim()
+          if ($manifest -notmatch '^([0-9a-f]{64})  orion-go-sqlite\.tar\.gz$') { throw 'Invalid kit manifest' }
+          if ((Get-FileHash received-kit/orion-go-sqlite.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Matches[1]) { throw 'Kit digest mismatch' }
+          $kit = Join-Path $env:RUNNER_TEMP 'orion-import'
+          New-Item -ItemType Directory -Path $kit | Out-Null
+          tar.exe -xzf received-kit/orion-go-sqlite.tar.gz -C $kit
+          if ($LASTEXITCODE -ne 0) { throw 'Kit extraction failed' }
+      - name: Run SQLite native and public prototype tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = Join-Path $env:RUNNER_TEMP 'orion-import'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'orion-win-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          go version | Out-File "$evidence/go.txt"
+          git --version | Out-File "$evidence/git.txt"
+          [Environment]::OSVersion.VersionString | Out-File "$evidence/os.txt"
+          $env:GOMODCACHE = Join-Path $env:RUNNER_TEMP 'orion-win-modcache'
+          $env:GOPROXY = ([System.Uri]::new((Join-Path $kit 'module-proxy'))).AbsoluteUri
+          $env:GOSUMDB = 'sum.golang.org https://127.0.0.1:9'
+          Push-Location (Join-Path $kit 'sqlite-probe')
+          go test -mod=readonly -count=1 -timeout=90s -v ./... | Tee-Object "$evidence/sqlite-test.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'SQLite test failed' }
+          go mod verify | Tee-Object "$evidence/sqlite-verify.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Module verification failed' }
+          Pop-Location
+          $env:GOPROXY = 'off'
+          Push-Location gitgoo-public-source
+          git rev-parse HEAD | Out-File "$evidence/commit.txt"
+          go test -mod=readonly -count=1 -timeout=2m -json ./... | Tee-Object "$evidence/test.jsonl"
+          if ($LASTEXITCODE -ne 0) { throw 'Prototype tests failed' }
+          go vet -mod=readonly ./... *> "$evidence/vet.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Vet failed' }
+          go build -mod=readonly ./... *> "$evidence/build.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          'Windows Server 2025 only; skips are not passes; no installer or production certification.' | Out-File "$evidence/scope.txt"
+          Pop-Location
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: orion-windows-native-evidence
+          path: orion-win-evidence/
+          if-no-files-found: error
+          retention-days: 1
+  wails-compile:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Pepitoelchango/Gitgoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compile minimal Wails and SQLite Windows application
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go version)" = 'go version go1.27.4 linux/amd64'
+          kit="$RUNNER_TEMP/orion-wails"
+          out="$GITHUB_WORKSPACE/orion-wails-output"
+          mkdir -p "$kit/probe" "$out"
+          export GOMODCACHE="$RUNNER_TEMP/orion-wails-online"
+          cd "$kit/probe"
+          cat > go.mod <<'EOF'
+          module example.invalid/orion/wailsprobe
+
+          go 1.27.4
+
+          require (
+            github.com/wailsapp/wails/v3 v3.0.0
+            modernc.org/sqlite v1.64.0
+          )
+          EOF
+          cat > main.go <<'EOF'
+          package main
+          import (
+            "github.com/wailsapp/wails/v3/pkg/application"
+            _ "modernc.org/sqlite"
+          )
+          func main() {
+            app := application.New(application.Options{Name: "Orion Wails compile probe"})
+            app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "Experimental compile probe"})
+            if err := app.Run(); err != nil { panic(err) }
+          }
+          EOF
+          go mod tidy
+          go mod download all
+          go mod verify
+          go list -m all > "$out/modules.txt"
+          grep -Fx 'github.com/wailsapp/wails/v3 v3.0.0' "$out/modules.txt"
+          grep -Fx 'modernc.org/sqlite v1.64.0' "$out/modules.txt"
+          cp go.mod go.sum "$out/"
+          mkdir -p "$kit/module-proxy"
+          cp -a "$GOMODCACHE/cache/download/." "$kit/module-proxy/"
+          find "$kit/module-proxy" -type f -name '*.lock' -delete
+          export GOMODCACHE="$RUNNER_TEMP/orion-wails-offline"
+          export GOPROXY="file://$kit/module-proxy"
+          export GOSUMDB='sum.golang.org https://127.0.0.1:9'
+          GOOS=windows GOARCH=amd64 go build -mod=readonly -tags production -o "$RUNNER_TEMP/orion-wails-probe.exe" .
+          go mod verify
+          sha256sum "$RUNNER_TEMP/orion-wails-probe.exe" | cut -d' ' -f1 > "$out/binary-sha256.txt"
+          printf '%s\n' 'Cross-compiled only; no GUI launched, no frontend or WebView2 validation.' > "$out/scope.txt"
+          if test "$(du -sb "$kit" | cut -f1)" -le 1073741824; then
+            tar -C "$kit" -czf "$out/wails-module-proxy.tar.gz" .
+            if test "$(stat -c %s "$out/wails-module-proxy.tar.gz")" -le 157286400; then
+              (cd "$out" && sha256sum wails-module-proxy.tar.gz > SHA256SUMS)
+              printf '%s\n' 'EXPORTED' > "$out/export-status.txt"
+            else
+              rm "$out/wails-module-proxy.tar.gz"
+              printf '%s\n' 'NOT_EXPORTED_SIZE_CAP' > "$out/export-status.txt"
+            fi
+          else
+            printf '%s\n' 'NOT_EXPORTED_EXPANDED_SIZE_CAP' > "$out/export-status.txt"
+          fi
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: orion-wails-compile-evidence
+          path: orion-wails-output/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
